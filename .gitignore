@@ -1,0 +1,10 @@
+node_modules/
+.next/
+out/
+.env
+.env.local
+.vercel/
+.DS_Store
+cookies.txt
+principal-cookies.txt
+score-cookies.txt
