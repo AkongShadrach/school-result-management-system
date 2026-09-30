@@ -6,7 +6,7 @@ type Student = {
   student_id: number;
   admission_no: string;
   first_name: string;
-  middle_name: string | null;
+  middle_name?: string | null;
   last_name: string;
 };
 
@@ -17,94 +17,97 @@ type ScoreValues = {
   exam: string;
 };
 
-type Props = {
+type ScoreRecord = {
+  student_id: number;
+  ca1?: number | string | null;
+  ca2?: number | string | null;
+  misc?: number | string | null;
+  exam?: number | string | null;
+  total?: number | string | null;
+  status?: string | null;
+};
+
+type ScoreEntryFormProps = {
   assignmentId: number;
   students: Student[];
+  initialScores?: ScoreRecord[];
 };
+
+const emptyScore = (): ScoreValues => ({
+  ca1: "",
+  ca2: "",
+  misc: "",
+  exam: "",
+});
+
+function toInputValue(value: number | string | null | undefined) {
+  if (value === null || value === undefined) {
+    return "";
+  }
+
+  return String(value);
+}
 
 export default function ScoreEntryForm({
   assignmentId,
   students,
-}: Props) {
-  const [scores, setScores] = useState<
-    Record<number, ScoreValues>
-  >(() =>
-    Object.fromEntries(
-      students.map((student) => [
-        student.student_id,
-        {
-          ca1: "",
-          ca2: "",
-          misc: "",
-          exam: "",
-        },
-      ])
-    )
+  initialScores = [],
+}: ScoreEntryFormProps) {
+  const [scores, setScores] = useState<Record<number, ScoreValues>>({});
+  const [submittedStudents, setSubmittedStudents] = useState<
+    Record<number, boolean>
+  >({});
+  const [savingStudent, setSavingStudent] = useState<number | null>(null);
+  const [submittingStudent, setSubmittingStudent] = useState<number | null>(
+    null
   );
-
   const [message, setMessage] = useState("");
-  const [saving, setSaving] = useState(false);
-  const [submitted, setSubmitted] = useState(false);
+  const [error, setError] = useState("");
+
+   /*
+   * Prepare the score state for every student.
+   *
+   * Use stable dependency keys instead of the array references
+   * themselves. This prevents an infinite useEffect loop when
+   * the parent recreates the students/initialScores arrays.
+   */
+  const studentsKey = students
+    .map((student) => student.student_id)
+    .join(",");
+
+  const initialScoresKey = JSON.stringify(initialScores);
 
   useEffect(() => {
-  async function loadDrafts() {
-    try {
-      const response = await fetch(
-        `/api/teacher/scores?assignmentId=${assignmentId}`
-      );
+    const nextScores: Record<number, ScoreValues> = {};
+    const nextSubmitted: Record<number, boolean> = {};
 
-      const data = await response.json();
+    students.forEach((student) => {
+      nextScores[student.student_id] = emptyScore();
+    });
 
-      if (!response.ok || !data.ok) {
-        return;
+    initialScores.forEach((score) => {
+      if (!nextScores[score.student_id]) {
+        nextScores[score.student_id] = emptyScore();
       }
 
-      setScores((current) => {
-        const updated = { ...current };
+      nextScores[score.student_id] = {
+        ca1: toInputValue(score.ca1),
+        ca2: toInputValue(score.ca2),
+        misc: toInputValue(score.misc),
+        exam: toInputValue(score.exam),
+      };
 
-        for (const score of data.scores ?? []) {
-          if (!updated[score.student_id]) {
-            continue;
-          }
+      if (score.status === "submitted") {
+        nextSubmitted[score.student_id] = true;
+      }
+    });
 
-          updated[score.student_id] = {
-            ca1:
-              score.ca1 === null || score.ca1 === undefined
-                ? ""
-                : String(score.ca1),
-
-            ca2:
-  score.ca2 === null || score.ca2 === undefined
-    ? ""
-    : String(score.ca2),
-
-misc:
-  score.misc === null || score.misc === undefined
-    ? ""
-    : String(score.misc),
-
-exam:
-  score.exam === null || score.exam === undefined
-    ? ""
-    : String(score.exam),
-          };
-
-          if (score.status === "submitted") {
-  setSubmitted(true);
-}
-        }
-
-
-        return updated;
-      });
-    } catch (error) {
-      console.error("Draft loading error:", error);
-    }
-  }
-
-  loadDrafts();
-}, [assignmentId]);
-
+    setScores(nextScores);
+    setSubmittedStudents(nextSubmitted);
+  }, [studentsKey, initialScoresKey]);
+  /*
+   * Update one student's score.
+   */
   function updateScore(
     studentId: number,
     field: keyof ScoreValues,
@@ -113,321 +116,242 @@ exam:
     setScores((current) => ({
       ...current,
       [studentId]: {
-        ...current[studentId],
+        ...(current[studentId] || emptyScore()),
         [field]: value,
       },
     }));
 
     setMessage("");
+    setError("");
   }
 
-  function numberValue(value: string) {
-    const number = Number(value);
-
-    if (!Number.isFinite(number)) {
+  /*
+   * Convert a score input to a number.
+   */
+  function numericValue(value: string) {
+    if (value.trim() === "") {
       return 0;
     }
 
-    return Math.max(0, Math.min(100, number));
+    const number = Number(value);
+
+    return Number.isFinite(number) ? number : 0;
   }
 
-  const totals = useMemo(() => {
-    return Object.fromEntries(
-      students.map((student) => {
-        const score = scores[student.student_id];
+  /*
+   * Calculate CA total.
+   *
+   * CA1 = 15
+   * CA2 = 15
+   * MISC = 10
+   * CA Total = 40
+   */
+  function getCaTotal(studentId: number) {
+    const score = scores[studentId] || emptyScore();
 
-        const caTotal =
-  numberValue(score?.ca1 ?? "") +
-  numberValue(score?.ca2 ?? "") +
-  numberValue(score?.misc ?? "");
-
-const total =
-  caTotal +
-  numberValue(score?.exam ?? "");
-        return [
-  student.student_id,
-  {
-    caTotal,
-    total,
-  },
-];
-      })
+    return (
+      numericValue(score.ca1) +
+      numericValue(score.ca2) +
+      numericValue(score.misc)
     );
-  }, [scores, students]);
+  }
 
-  async function handleSaveDraft() {
-    setSaving(true);
+  /*
+   * Calculate Grand Total.
+   *
+   * CA Total = 40
+   * Exam = 60
+   * Grand Total = 100
+   */
+  function getGrandTotal(studentId: number) {
+    const score = scores[studentId] || emptyScore();
+
+    return getCaTotal(studentId) + numericValue(score.exam);
+  }
+
+  /*
+   * Validate a student's scores before saving.
+   */
+  function validateScores(studentId: number) {
+    const score = scores[studentId] || emptyScore();
+
+    const ca1 = numericValue(score.ca1);
+    const ca2 = numericValue(score.ca2);
+    const misc = numericValue(score.misc);
+    const exam = numericValue(score.exam);
+
+    if (ca1 < 0 || ca1 > 15) {
+      return "CA1 must be between 0 and 15.";
+    }
+
+    if (ca2 < 0 || ca2 > 15) {
+      return "CA2 must be between 0 and 15.";
+    }
+
+    if (misc < 0 || misc > 10) {
+      return "MISC must be between 0 and 10.";
+    }
+
+    if (exam < 0 || exam > 60) {
+      return "Exam must be between 0 and 60.";
+    }
+
+    return null;
+  }
+
+  /*
+   * Save ONLY one student's score as draft.
+   */
+  async function handleSaveDraft(studentId: number) {
+    if (submittedStudents[studentId]) {
+      return;
+    }
+
+    const validationError = validateScores(studentId);
+
+    if (validationError) {
+      setError(validationError);
+      setMessage("");
+      return;
+    }
+
+    setSavingStudent(studentId);
     setMessage("");
+    setError("");
 
     try {
-      let savedCount = 0;
+      const score = scores[studentId] || emptyScore();
 
-      for (const student of students) {
-        const studentScores = scores[student.student_id];
+      const response = await fetch("/api/teacher/scores", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          assignmentId,
+          studentId,
+          ca1:
+            score.ca1.trim() === ""
+              ? null
+              : Number(score.ca1),
+          ca2:
+            score.ca2.trim() === ""
+              ? null
+              : Number(score.ca2),
+          misc:
+            score.misc.trim() === ""
+              ? null
+              : Number(score.misc),
+          exam:
+            score.exam.trim() === ""
+              ? null
+              : Number(score.exam),
+          status: "draft",
+        }),
+      });
 
-        const ca1 =
-          studentScores?.ca1.trim() === ""
-            ? null
-            : Number(studentScores.ca1);
+      const data = await response.json();
 
-        const ca2 =
-  studentScores?.ca2.trim() === ""
-    ? null
-    : Number(studentScores.ca2);
-
-const misc =
-  studentScores?.misc.trim() === ""
-    ? null
-    : Number(studentScores.misc);
-
-const exam =
-  studentScores?.exam.trim() === ""
-    ? null
-    : Number(studentScores.exam);
-
-        // Do not create empty score records.
-        if (
-  ca1 === null &&
-  ca2 === null &&
-  misc === null &&
-  exam === null
-) {
-          continue;
-        }
-
-        const response = await fetch("/api/teacher/scores", {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          body: JSON.stringify({
-            assignmentId,
-            studentId: student.student_id,
-            ca1,
-            ca2,
-            misc,
-            exam,
-            status: "draft",
-          }),
-        });
-
-        const data = await response.json();
-
-        if (!response.ok || !data.ok) {
-          throw new Error(
-            data.message || "Unable to save score draft."
-          );
-        }
-
-        savedCount++;
-      }
-
-      if (savedCount === 0) {
-        setMessage("Enter at least one score before saving.");
-      } else {
-        setMessage(
-          `${savedCount} student score${
-            savedCount === 1 ? "" : "s"
-          } saved as draft successfully.`
+      if (!response.ok || data.ok === false) {
+        throw new Error(
+          data.message || "Unable to save this student's score."
         );
       }
+
+      setMessage("Student score saved as draft successfully.");
     } catch (error) {
       console.error("Save draft error:", error);
 
-      setMessage(
+      setError(
         error instanceof Error
           ? error.message
-          : "Unable to save score draft."
+          : "Unable to save this student's score."
       );
     } finally {
-      setSaving(false);
+      setSavingStudent(null);
     }
   }
 
-  return (
-    <section className="card">
-      <div
-        style={{
-          display: "flex",
-          justifyContent: "space-between",
-          gap: 12,
-          alignItems: "center",
-          flexWrap: "wrap",
-        }}
-      >
-        <div>
-          <h2>Student Scores</h2>
-
-          <p className="muted" style={{ margin: 0 }}>
-            Enter the approved assessment components for each
-            student.
-          </p>
-        </div>
-
-        {message && <strong>{message}</strong>}
-      </div>
-
-      <div
-        style={{
-          overflowX: "auto",
-          marginTop: 20,
-        }}
-      >
-        <table className="table">
-          <thead>
-            <tr>
-              <th>Admission No.</th>
-              <th>Student</th>
-              <th>CA 1</th>
-<th>CA 2</th>
-<th>MISC</th>
-<th>CA Total</th>
-<th>Exams</th>
-<th>Grand Total</th>
-            </tr>
-          </thead>
-
-          <tbody>
-            {students.map((student) => {
-              const fullName = [
-                student.first_name,
-                student.middle_name,
-                student.last_name,
-              ]
-                .filter(Boolean)
-                .join(" ");
-
-              const studentScores =
-                scores[student.student_id];
-
-              return (
-                <tr key={student.student_id}>
-                  <td>{student.admission_no}</td>
-
-                  <td>{fullName}</td>
-
-                  <td>
-                    <input
-                      aria-label={`${fullName} CA1`}
-                      type="number"
-                      disabled={submitted}
-                      min="0"
-                      max="100"
-                      step="0.01"
-                      value={studentScores?.ca1 ?? ""}
-                      onChange={(event) =>
-                        updateScore(
-                          student.student_id,
-                          "ca1",
-                          event.target.value
-                        )
-                      }
-                    />
-                  </td>
-
-                  <td>
-                    <input
-                      aria-label={`${fullName} CA2`}
-                      type="number"
-                      disabled={submitted}
-                      min="0"
-                      max="100"
-                      step="0.01"
-                      value={studentScores?.ca2 ?? ""}
-                      onChange={(event) =>
-                        updateScore(
-                          student.student_id,
-                          "ca2",
-                          event.target.value
-                        )
-                      }
-                    />
-                  </td>
-
-                  <td>
-  <input
-    aria-label={`${fullName} MISC`}
-    type="number"
-    disabled={submitted}
-    min="0"
-    max="10"
-    step="0.01"
-    value={studentScores?.misc ?? ""}
-    onChange={(event) =>
-      updateScore(
-        student.student_id,
-        "misc",
-        event.target.value
-      )
+  /*
+   * Submit ONLY one student's score.
+   */
+  async function handleSubmit(studentId: number) {
+    if (submittedStudents[studentId]) {
+      return;
     }
-  />
-</td>
 
-                  <td>
-  <strong>
-    {totals[student.student_id]?.caTotal ?? 0}
-  </strong>
-</td>
+    const validationError = validateScores(studentId);
 
-<td>
-                    <input
-                      aria-label={`${fullName} exam`}
-                      type="number"
-                      disabled={submitted}
-                      min="0"
-                      max="60"
-                      step="0.01"
-                      value={studentScores?.exam ?? ""}
-                      onChange={(event) =>
-                        updateScore(
-                          student.student_id,
-                          "exam",
-                          event.target.value
-                        )
-                      }
-                    />
-                  </td>
+    if (validationError) {
+      setError(validationError);
+      setMessage("");
+      return;
+    }
 
-<td>
-  <strong>
-    {totals[student.student_id]?.total ?? 0}
-  </strong>
-</td>
+    const score = scores[studentId] || emptyScore();
 
+    const hasAnyScore =
+      score.ca1.trim() !== "" ||
+      score.ca2.trim() !== "" ||
+      score.misc.trim() !== "" ||
+      score.exam.trim() !== "";
 
+    if (!hasAnyScore) {
+      setError("Enter the student's scores before submitting.");
+      setMessage("");
+      return;
+    }
 
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
-      </div>
-
-      <div
-        style={{
-          display: "flex",
-          gap: 12,
-          marginTop: 20,
-          flexWrap: "wrap",
-        }}
-      >
-        <button
-          type="button"
-          className="button secondary"
-          onClick={handleSaveDraft}
-          disabled={saving || submitted}
-        >
-          {saving ? "Saving..." : "Save Draft"}
-        </button>
-
-        <button
-  type="button"
-  disabled={saving || submitted}
-  onClick={async () => {
-    setSaving(true);
+    setSubmittingStudent(studentId);
     setMessage("");
+    setError("");
 
     try {
+      /*
+       * First save the latest values as a draft.
+       *
+       * This ensures that whatever is currently
+       * displayed in the form is what gets submitted.
+       */
+      const saveResponse = await fetch("/api/teacher/scores", {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({
+          assignmentId,
+          studentId,
+          ca1:
+            score.ca1.trim() === ""
+              ? null
+              : Number(score.ca1),
+          ca2:
+            score.ca2.trim() === ""
+              ? null
+              : Number(score.ca2),
+          misc:
+            score.misc.trim() === ""
+              ? null
+              : Number(score.misc),
+          exam:
+            score.exam.trim() === ""
+              ? null
+              : Number(score.exam),
+          status: "draft",
+        }),
+      });
+
+      const saveData = await saveResponse.json();
+
+      if (!saveResponse.ok || saveData.ok === false) {
+        throw new Error(
+          saveData.message || "Unable to save this student's score."
+        );
+      }
+
+      /*
+       * Now submit ONLY this student.
+       */
       const response = await fetch("/api/teacher/scores/submit", {
         method: "POST",
         headers: {
@@ -435,45 +359,272 @@ const exam =
         },
         body: JSON.stringify({
           assignmentId,
+          studentId,
         }),
       });
 
       const data = await response.json();
 
-      if (!response.ok || !data.ok) {
-        throw new Error(data.message || "Unable to submit scores.");
+      if (!response.ok || data.ok === false) {
+        throw new Error(
+          data.message || "Unable to submit this student's score."
+        );
       }
 
-      setMessage(
-        `${data.submitted} student score${
-          data.submitted === 1 ? "" : "s"
-        } submitted successfully.`
-      );
+      setSubmittedStudents((current) => ({
+        ...current,
+        [studentId]: true,
+      }));
+
+      setMessage("Student score submitted successfully.");
     } catch (error) {
-      console.error("Submit scores error:", error);
-      setMessage(
+      console.error("Submit score error:", error);
+
+      setError(
         error instanceof Error
           ? error.message
-          : "Unable to submit scores."
+          : "Unable to submit this student's score."
       );
     } finally {
-      setSaving(false);
+      setSubmittingStudent(null);
     }
-  }}
->
-  {submitted ? "Scores Submitted" : saving ? "Submitting..." : "Submit Scores"}
-</button>
-      </div>
+  }
 
-      <p
-        className="muted"
+  /*
+   * Keep a small summary of the class.
+   */
+  const submittedCount = useMemo(() => {
+    return students.filter(
+      (student) => submittedStudents[student.student_id]
+    ).length;
+  }, [students, submittedStudents]);
+
+  return (
+    <div>
+      {message && (
+        <div
+          style={{
+            marginBottom: 18,
+            padding: "12px 16px",
+            borderRadius: 10,
+            background: "#ecfdf5",
+            border: "1px solid #a7f3d0",
+            color: "#065f46",
+            fontWeight: 600,
+          }}
+        >
+          {message}
+        </div>
+      )}
+
+      {error && (
+        <div
+          style={{
+            marginBottom: 18,
+            padding: "12px 16px",
+            borderRadius: 10,
+            background: "#fef2f2",
+            border: "1px solid #fecaca",
+            color: "#991b1b",
+            fontWeight: 600,
+          }}
+        >
+          {error}
+        </div>
+      )}
+
+      <div
         style={{
-          fontSize: 13,
-          marginTop: 16,
+          marginBottom: 16,
+          color: "#64748b",
+          fontSize: 14,
         }}
       >
-        Assignment ID: {assignmentId}
-      </p>
-    </section>
+        {submittedCount} of {students.length} student
+        {students.length === 1 ? "" : "s"} submitted.
+      </div>
+
+      <div
+        style={{
+          overflowX: "auto",
+          width: "100%",
+        }}
+      >
+        <table
+          style={{
+            width: "100%",
+            minWidth: 1100,
+            borderCollapse: "collapse",
+          }}
+        >
+          <thead>
+            <tr>
+              <th>Admission No.</th>
+              <th>Student</th>
+              <th>CA 1</th>
+              <th>CA 2</th>
+              <th>MISC</th>
+              <th>CA Total</th>
+              <th>Exams</th>
+              <th>Grand Total</th>
+              <th>Actions</th>
+            </tr>
+          </thead>
+
+          <tbody>
+            {students.map((student) => {
+              const studentScore =
+                scores[student.student_id] || emptyScore();
+
+              const isSubmitted =
+                submittedStudents[student.student_id] === true;
+
+              const isSaving =
+                savingStudent === student.student_id;
+
+              const isSubmitting =
+                submittingStudent === student.student_id;
+
+              const isBusy = isSaving || isSubmitting;
+
+              return (
+                <tr key={student.student_id}>
+                  <td>{student.admission_no}</td>
+
+                  <td>
+                    {student.first_name}{" "}
+                    {student.middle_name
+                      ? `${student.middle_name} `
+                      : ""}
+                    {student.last_name}
+                  </td>
+
+                  <td>
+                    <input
+                      type="number"
+                      min="0"
+                      max="15"
+                      step="0.01"
+                      value={studentScore.ca1}
+                      onChange={(event) =>
+                        updateScore(
+                          student.student_id,
+                          "ca1",
+                          event.target.value
+                        )
+                      }
+                      disabled={isSubmitted || isBusy}
+                    />
+                  </td>
+
+                  <td>
+                    <input
+                      type="number"
+                      min="0"
+                      max="15"
+                      step="0.01"
+                      value={studentScore.ca2}
+                      onChange={(event) =>
+                        updateScore(
+                          student.student_id,
+                          "ca2",
+                          event.target.value
+                        )
+                      }
+                      disabled={isSubmitted || isBusy}
+                    />
+                  </td>
+
+                  <td>
+                    <input
+                      type="number"
+                      min="0"
+                      max="10"
+                      step="0.01"
+                      value={studentScore.misc}
+                      onChange={(event) =>
+                        updateScore(
+                          student.student_id,
+                          "misc",
+                          event.target.value
+                        )
+                      }
+                      disabled={isSubmitted || isBusy}
+                    />
+                  </td>
+
+                  <td>
+                    <strong>
+                      {getCaTotal(student.student_id)}
+                    </strong>
+                  </td>
+
+                  <td>
+                    <input
+                      type="number"
+                      min="0"
+                      max="60"
+                      step="0.01"
+                      value={studentScore.exam}
+                      onChange={(event) =>
+                        updateScore(
+                          student.student_id,
+                          "exam",
+                          event.target.value
+                        )
+                      }
+                      disabled={isSubmitted || isBusy}
+                    />
+                  </td>
+
+                  <td>
+                    <strong>
+                      {getGrandTotal(student.student_id)}
+                    </strong>
+                  </td>
+
+                  <td>
+                    <div
+                      style={{
+                        display: "flex",
+                        gap: 8,
+                        flexWrap: "wrap",
+                        alignItems: "center",
+                      }}
+                    >
+                      <button
+                        type="button"
+                        className="button secondary"
+                        onClick={() =>
+                          handleSaveDraft(student.student_id)
+                        }
+                        disabled={isSubmitted || isBusy}
+                      >
+                        {isSaving ? "Saving..." : "Save Draft"}
+                      </button>
+
+                      <button
+                        type="button"
+                        className="button"
+                        onClick={() =>
+                          handleSubmit(student.student_id)
+                        }
+                        disabled={isSubmitted || isBusy}
+                      >
+                        {isSubmitting
+                          ? "Submitting..."
+                          : isSubmitted
+                            ? "Submitted"
+                            : "Submit"}
+                      </button>
+                    </div>
+                  </td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      </div>
+    </div>
   );
 }

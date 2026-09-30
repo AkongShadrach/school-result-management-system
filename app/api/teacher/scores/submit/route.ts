@@ -33,12 +33,23 @@ export async function POST(request: Request) {
     const body = await request.json();
 
     const assignmentId = Number(body.assignmentId);
+    const studentId = Number(body.studentId);
 
     if (!Number.isInteger(assignmentId) || assignmentId <= 0) {
       return NextResponse.json(
         {
           ok: false,
           message: "Invalid assignment ID.",
+        },
+        { status: 400 }
+      );
+    }
+
+    if (!Number.isInteger(studentId) || studentId <= 0) {
+      return NextResponse.json(
+        {
+          ok: false,
+          message: "Invalid student ID.",
         },
         { status: 400 }
       );
@@ -99,19 +110,23 @@ export async function POST(request: Request) {
     const assignment = assignments[0];
 
     /*
-     * Make sure there are scores to submit.
+     * Find the student's draft score for this exact
+     * teacher assignment.
      */
     const [scoreRows] = await db.execute(
       `
         SELECT id
         FROM scores
-        WHERE subject_id = ?
+        WHERE student_id = ?
+          AND subject_id = ?
           AND class_id = ?
           AND session_id = ?
           AND term_id = ?
           AND status = 'draft'
+        LIMIT 1
       `,
       [
+        studentId,
         assignment.subject_id,
         assignment.class_id,
         assignment.session_id,
@@ -119,29 +134,30 @@ export async function POST(request: Request) {
       ]
     );
 
-    const draftScores = scoreRows as { id: number }[];
+    const scores = scoreRows as { id: number }[];
 
-    if (draftScores.length === 0) {
+    if (scores.length === 0) {
       return NextResponse.json(
         {
           ok: false,
-          message: "There are no draft scores to submit.",
+          message: "No draft score was found for this student.",
         },
         { status: 400 }
       );
     }
 
     /*
-     * Submit all draft scores belonging to this exact
-     * teacher assignment.
+     * Submit only this student's score.
      */
-    const [result] = await db.execute(
+    await db.execute(
       `
         UPDATE scores
         SET
           status = 'submitted',
           updated_by = ?
-        WHERE subject_id = ?
+        WHERE id = ?
+          AND student_id = ?
+          AND subject_id = ?
           AND class_id = ?
           AND session_id = ?
           AND term_id = ?
@@ -149,6 +165,8 @@ export async function POST(request: Request) {
       `,
       [
         session.teacherId,
+        scores[0].id,
+        studentId,
         assignment.subject_id,
         assignment.class_id,
         assignment.session_id,
@@ -156,14 +174,11 @@ export async function POST(request: Request) {
       ]
     );
 
-    const updateResult = result as {
-      affectedRows: number;
-    };
-
     return NextResponse.json({
       ok: true,
-      message: "Scores submitted successfully.",
-      submitted: updateResult.affectedRows,
+      message: "Student score submitted successfully.",
+      submitted: 1,
+      studentId,
     });
   } catch (error) {
     console.error("Score submission error:", error);
@@ -171,7 +186,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         ok: false,
-        message: "Unable to submit scores.",
+        message: "Unable to submit student score.",
       },
       { status: 500 }
     );

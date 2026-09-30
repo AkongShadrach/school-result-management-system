@@ -30,6 +30,16 @@ type Student = {
   last_name: string;
 };
 
+type ScoreRecord = {
+  student_id: number;
+  ca1: number | string | null;
+  ca2: number | string | null;
+  misc: number | string | null;
+  exam: number | string | null;
+  total: number | string | null;
+  status: string | null;
+};
+
 export default async function TeacherScoresPage({
   searchParams,
 }: PageProps) {
@@ -52,8 +62,10 @@ export default async function TeacherScoresPage({
 
   const db = getDb();
 
-  // First verify that this assignment belongs to
-  // the authenticated teacher.
+  /*
+   * First verify that this assignment belongs to
+   * the authenticated teacher and school.
+   */
   const [assignmentRows] = await db.execute(
     `
       SELECT
@@ -99,8 +111,10 @@ export default async function TeacherScoresPage({
 
   const assignment = assignments[0];
 
-  // Now load only the active students belonging to
-  // this exact class, session and term.
+  /*
+   * Load only the active students belonging to
+   * this exact class, session and term.
+   */
   const [studentRows] = await db.execute(
     `
       SELECT
@@ -133,6 +147,55 @@ export default async function TeacherScoresPage({
 
   const students = studentRows as Student[];
 
+  /*
+   * Load existing scores for this exact assignment.
+   *
+   * This allows previously saved drafts and submitted
+   * scores to appear when the teacher returns to the page.
+   */
+  const [scoreRows] = await db.execute(
+    `
+      SELECT
+        student_id,
+        ca1,
+        ca2,
+        misc,
+        exam,
+        total,
+        status
+      FROM scores
+      WHERE subject_id = ?
+        AND class_id = ?
+        AND session_id = ?
+        AND term_id = ?
+        AND student_id IN (
+          SELECT sca.student_id
+          FROM student_class_assignments sca
+          INNER JOIN students s
+            ON s.id = sca.student_id
+          WHERE sca.class_id = ?
+            AND sca.session_id = ?
+            AND sca.term_id = ?
+            AND sca.status = 'active'
+            AND s.school_id = ?
+            AND s.status = 'active'
+        )
+      ORDER BY student_id
+    `,
+    [
+      assignment.subject_id,
+      assignment.class_id,
+      assignment.session_id,
+      assignment.term_id,
+      assignment.class_id,
+      assignment.session_id,
+      assignment.term_id,
+      session.schoolId,
+    ]
+  );
+
+  const initialScores = scoreRows as ScoreRecord[];
+
   return (
     <div className="dashboard">
       <aside className="sidebar">
@@ -158,22 +221,23 @@ export default async function TeacherScoresPage({
       </aside>
 
       <main className="main">
-  <div className="eyebrow">Score entry</div>
+        <div className="eyebrow">Score entry</div>
 
-  <h1 style={{ fontSize: 42 }}>
-    {assignment.subject_name} — {assignment.class_name}{" "}
-    {assignment.arm}
-  </h1>
+        <h1 style={{ fontSize: 42 }}>
+          {assignment.subject_name} — {assignment.class_name}{" "}
+          {assignment.arm}
+        </h1>
 
-  <p className="muted">
-    {assignment.term_name} • {assignment.session_name}
-  </p>
+        <p className="muted">
+          {assignment.term_name} • {assignment.session_name}
+        </p>
 
-  <ScoreEntryForm
-    assignmentId={assignment.id}
-    students={students}
-  />
-</main>
+        <ScoreEntryForm
+          assignmentId={assignment.id}
+          students={students}
+          initialScores={initialScores}
+        />
+      </main>
     </div>
   );
 }
