@@ -1,4 +1,4 @@
-import mysql from 'mysql2/promise';
+import mysql from "mysql2/promise";
 
 let pool: mysql.Pool | undefined;
 
@@ -13,7 +13,16 @@ export function getDb() {
       waitForConnections: true,
       connectionLimit: Number(process.env.DB_CONNECTION_LIMIT || 5),
       queueLimit: 0,
+
+      ...(process.env.DB_SSL === "true"
+        ? {
+            ssl: {
+              rejectUnauthorized: false,
+            },
+          }
+        : {}),
     });
   }
+
   return pool;
 }
